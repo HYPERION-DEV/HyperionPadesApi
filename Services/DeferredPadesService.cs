@@ -1,8 +1,15 @@
 using System.Security.Cryptography;
 using iText.Forms.Form.Element;
 using iText.IO.Font.Constants;
+using iText.IO.Image;
 using iText.Kernel.Font;
 using iText.Kernel.Pdf;
+using iText.Kernel.Pdf.Annot;
+using iText.Kernel.Pdf.Xobject;
+using iText.Layout;
+using iText.Layout.Borders;
+using iText.Layout.Element;
+using iText.Layout.Properties;
 using iText.Signatures;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.Cms;
@@ -33,10 +40,8 @@ public sealed class PrepareSignatureResult
 public sealed class DeferredPadesService
 {
     private const int ReservedContainerSize = 16384;
+    private const float PaystubMirrorOffsetX = 413f;
 
-    /// <summary>
-    /// Contenedor vacío para Fase 1: reserva el diccionario /Sig y los 16 KB en /Contents
-    /// </summary>
     private sealed class EmptyExternalContainer : IExternalSignatureContainer
     {
         public void ModifySigningDictionary(PdfDictionary signDic)
@@ -48,9 +53,6 @@ public sealed class DeferredPadesService
         public byte[] Sign(Stream data) => Array.Empty<byte>();
     }
 
-    /// <summary>
-    /// Contenedor para Fase 2: inyecta el CmsSignedData ya ensamblado en el hueco reservado
-    /// </summary>
     private sealed class PrebuiltCmsContainer : IExternalSignatureContainer
     {
         private readonly byte[] _cmsBytes;
@@ -60,10 +62,6 @@ public sealed class DeferredPadesService
         public byte[] Sign(Stream data) => _cmsBytes;
     }
 
-    /// <summary>
-    /// Generador de SignedAttributes que preserva intactos nuestros atributos fijos
-    /// (evita que BouncyCastle sobrescriba MessageDigest con el hash de emptyContent).
-    /// </summary>
     private sealed class FixedSignedAttributeTableGenerator : CmsAttributeTableGenerator
     {
         private readonly CmsAttributeTable _table;
@@ -72,10 +70,6 @@ public sealed class DeferredPadesService
         public CmsAttributeTable GetAttributes(IDictionary<CmsAttributeTableParameter, object> parameters) => _table;
     }
 
-    /// <summary>
-    /// Signer auxiliar de BouncyCastle que captura los bytes exactos de SignedAttributes
-    /// durante Prepare y luego inyecta los 256 bytes firmados por el DNIe durante Assemble
-    /// </summary>
     private sealed class DeferredRsaSignatureFactory : ISignatureFactory
     {
         private readonly byte[] _fixedSignature;
@@ -116,9 +110,95 @@ public sealed class DeferredPadesService
         }
     }
 
+    private static ImageData? LoadStampImage(string? stampImageBase64)
+    {
+        if (!string.IsNullOrWhiteSpace(stampImageBase64))
+        {
+            try
+            {
+                var clean = stampImageBase64.Contains("base64,")
+                    ? stampImageBase64.Split("base64,")[1]
+                    : stampImageBase64;
+                return ImageDataFactory.Create(Convert.FromBase64String(clean.Trim()));
+            }
+            catch { }
+        }
+
+        // Fallback: buscar Logo_Transparente.png en assets/ del servidor
+        var defaultPath = Path.Combine(AppContext.BaseDirectory, "assets", "Logo_Transparente.png");
+        if (File.Exists(defaultPath))
+        {
+            try { return ImageDataFactory.Create(File.ReadAllBytes(defaultPath)); } catch { }
+        }
+
+        return null;
+    }
+
+    private static Div BuildVisualContent(
+        string signatureText,
+        PdfFont font,
+        float fontSize,
+        ImageData? stampImageData,
+        float finalWidth,
+        float finalHeight)
+    {
+        float stampColWidth = finalWidth * 0.28f;
+        float stampMaxHeight = Math.Max(1f, finalHeight - 4f);
+        float textColWidth = finalWidth - stampColWidth;
+
+        var textParagraph = new Paragraph(signatureText)
+            .SetFont(font)
+            .SetFontSize(fontSize)
+            .SetMultipliedLeading(1.0f)
+            .SetMargin(0)
+            .SetPadding(0);
+
+        var wrapper = new Div()
+            .SetWidth(finalWidth)
+            .SetHeight(finalHeight)
+            .SetMargin(0)
+            .SetPadding(0);
+
+        if (stampImageData != null)
+        {
+            var logoImg = new Image(stampImageData)
+                .SetMaxWidth(Math.Max(1f, stampColWidth - 4f))
+                .SetMaxHeight(stampMaxHeight)
+                .SetAutoScale(true);
+
+            var layoutTable = new Table(UnitValue.CreatePointArray(new[] { stampColWidth, textColWidth }))
+                .SetFixedLayout()
+                .SetWidth(finalWidth)
+                .SetHeight(finalHeight)
+                .SetMargin(0)
+                .SetBorder(Border.NO_BORDER);
+
+            layoutTable.AddCell(new Cell()
+                .Add(logoImg)
+                .SetBorder(Border.NO_BORDER)
+                .SetVerticalAlignment(VerticalAlignment.MIDDLE)
+                .SetHorizontalAlignment(HorizontalAlignment.CENTER)
+                .SetPadding(1f));
+
+            layoutTable.AddCell(new Cell()
+                .Add(textParagraph)
+                .SetBorder(Border.NO_BORDER)
+                .SetVerticalAlignment(VerticalAlignment.MIDDLE)
+                .SetPaddingLeft(2f)
+                .SetPaddingRight(2f)
+                .SetPaddingTop(0f)
+                .SetPaddingBottom(0f));
+
+            wrapper.Add(layoutTable);
+            return wrapper;
+        }
+
+        wrapper.Add(textParagraph);
+        return wrapper;
+    }
+
     /// <summary>
-    /// FASE 1: Prepara el PDF con apariencia visual y hueco /Contents, y calcula los bytes
-    /// exactos de SignedAttributes (con ESSCertIDv2 conforme a PAdES-BASELINE-B) que firmará el chip DNIe.
+    /// FASE 1: Prepara el PDF con logo, espejo incremental (si es boleta landscape) y hueco /Contents.
     /// </summary>
     public PrepareSignatureResult PreparePdfForMobileSign(
         string pdfBase64,
@@ -129,10 +209,11 @@ public sealed class DeferredPadesService
         int page = 1,
         float x = 28f,
         float y = 52f,
-        float width = 185f,
-        float height = 46f,
-        string reason = "Conformidad de Tareo y Asistencia (Ley N° 27269)",
-        string location = "Perú")
+        float width = 145f,
+        float height = 48f,
+        string reason = "Conformidad de Trabajador - Boleta de Pago",
+        string location = "Perú",
+        string? stampImageBase64 = null)
     {
         byte[] pdfBytes = Convert.FromBase64String(pdfBase64);
         var parser = new X509CertificateParser();
@@ -140,11 +221,17 @@ public sealed class DeferredPadesService
 
         string fieldName = $"SIG_DNIE_{signerDni}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
-        // Se mantiene SigningTimeIso por compatibilidad con el DTO del cliente móvil
-        var now = DateTime.UtcNow;
-        DateTime signingTimeUtc = new(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Utc);
+        var nowUtc = DateTime.UtcNow;
+        DateTime signingTimeUtc = new(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, nowUtc.Minute, nowUtc.Second, DateTimeKind.Utc);
+        var peruTime = new DateTimeOffset(signingTimeUtc).ToOffset(TimeSpan.FromHours(-5));
+        string formattedDate = peruTime.ToString("dd/MM/yyyy HH:mm:ss'-0500'");
 
-        // 1. Crear PDF con hueco reservado
+        string signatureText =
+            $"Firmado digitalmente por:\n" +
+            $"{signerName} ({signerDni})\n" +
+            $"Motivo: {reason}\n" +
+            $"Fecha: {formattedDate}";
+
         byte[] preparedPdfBytes;
         using (var inStream = new MemoryStream(pdfBytes))
         using (var outStream = new MemoryStream())
@@ -152,32 +239,53 @@ public sealed class DeferredPadesService
             var reader = new PdfReader(inStream);
             var signer = new PdfSigner(reader, outStream, new StampingProperties().UseAppendMode());
 
-            int targetPage = Math.Max(1, Math.Min(page, signer.GetDocument().GetNumberOfPages()));
+            var pdfDoc = signer.GetDocument();
+            int targetPage = Math.Max(1, Math.Min(page, pdfDoc.GetNumberOfPages()));
+            var pdfPage = pdfDoc.GetPage(targetPage);
+            var pageSize = pdfPage.GetPageSize();
+
+            float finalWidth = width > 0 ? width : 145f;
+            float finalHeight = height > 0 ? height : 48f;
+            float fontSize = 4.6f;
+
+            var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+            var stampImageData = LoadStampImage(stampImageBase64);
+
+            // Espejo visual incremental en COPIA TRABAJADOR (no toca /Contents -> no invalida firmas previas)
+            bool isPaystubLandscape = pageSize.GetWidth() > 750f;
+            if (isPaystubLandscape && x < 400f)
+            {
+                var mirrorRect = new PdfRect(x + PaystubMirrorOffsetX, y, finalWidth, finalHeight);
+                var mirrorXObject = new PdfFormXObject(new PdfRect(0, 0, finalWidth, finalHeight));
+                var mirrorContent = BuildVisualContent(signatureText, font, fontSize, stampImageData, finalWidth, finalHeight);
+
+                using (var xObjCanvas = new Canvas(mirrorXObject, pdfDoc))
+                {
+                    xObjCanvas.Add(mirrorContent);
+                }
+
+                var stampAnnot = new PdfStampAnnotation(mirrorRect);
+                stampAnnot.SetFlags(PdfAnnotation.PRINT | PdfAnnotation.LOCKED);
+                stampAnnot.SetNormalAppearance(mirrorXObject.GetPdfObject());
+                pdfPage.AddAnnotation(stampAnnot);
+            }
+
             signer.SetFieldName(fieldName);
             signer.SetReason(reason);
             signer.SetLocation(location);
-            signer.SetPageRect(new PdfRect(x, y, width, height));
+            signer.SetPageRect(new PdfRect(x, y, finalWidth, finalHeight));
             signer.SetPageNumber(targetPage);
 
-            var appearance = new SignatureFieldAppearance(fieldName)
-                .SetContent(
-                    $"FIRMADO DIGITALMENTE CON DNIe\n" +
-                    $"Titular: {signerName}\n" +
-                    $"DNI: {signerDni}\n" +
-                    $"Ley N° 27269 — Documento con Validez Legal"
-                );
-            appearance.SetFont(PdfFontFactory.CreateFont(StandardFonts.HELVETICA));
-            appearance.SetFontSize(6.5f);
+            var appearance = new SignatureFieldAppearance(fieldName);
+            appearance.SetContent(BuildVisualContent(signatureText, font, fontSize, stampImageData, finalWidth, finalHeight));
             signer.SetSignatureAppearance(appearance);
 
             signer.SignExternalContainer(new EmptyExternalContainer(), ReservedContainerSize);
             preparedPdfBytes = outStream.ToArray();
         }
 
-        // 2. Calcular el digest real del rango de bytes (/ByteRange) del PDF preparado
         byte[] pdfRangeHash = ComputePdfByteRangeHash(preparedPdfBytes, fieldName);
 
-        // 3. Construir el CMS simulado para extraer exactamente los bytes DER de SignedAttributes
         var captureFactory = new DeferredRsaSignatureFactory();
         BuildCms(pdfRangeHash, signingCert, new List<X509Certificate> { signingCert }, captureFactory);
 
@@ -219,7 +327,6 @@ public sealed class DeferredPadesService
             chain.Insert(0, signingCert);
         }
 
-        // Cargar cadena de confianza RENIEC / ECERNEP desde carpeta certs/
         var extraCertsDir = Path.Combine(AppContext.BaseDirectory, "certs");
         if (Directory.Exists(extraCertsDir))
         {
@@ -239,31 +346,12 @@ public sealed class DeferredPadesService
                 }
             }
         }
-        Console.WriteLine($"[PADES DEBUG] Total certificados incrustados en CMS: {chain.Count}");
 
         byte[] pdfRangeHash = ComputePdfByteRangeHash(preparedPdfBytes, fieldName);
-
-        // --- DIAGNÓSTICO MATEMÁTICO ---
-        var captureFactory = new DeferredRsaSignatureFactory();
-        BuildCms(pdfRangeHash, signingCert, chain, captureFactory);
-        byte[] signedAttrsDer = captureFactory.CapturedSignedAttributes;
-        byte[] expectedDigest = SHA256.HashData(signedAttrsDer);
-
-        var verifier = SignerUtilities.GetSigner("SHA256withRSA");
-        verifier.Init(false, signingCert.GetPublicKey());
-        verifier.BlockUpdate(signedAttrsDer, 0, signedAttrsDer.Length);
-        bool mathValid = verifier.VerifySignature(rawSignature);
-
-        Console.WriteLine($"[PADES DEBUG] FieldName: {fieldName}");
-        Console.WriteLine($"[PADES DEBUG] rawSignature.Length: {rawSignature.Length}");
-        Console.WriteLine($"[PADES DEBUG] expectedDigest (SHA256): {Convert.ToHexString(expectedDigest)}");
-        Console.WriteLine($"[PADES DEBUG] Firma matemática RSA válida (SHA256withRSA): {mathValid}");
-        // ------------------------------
 
         var realFactory = new DeferredRsaSignatureFactory(rawSignature);
         byte[] cmsBytes = BuildCms(pdfRangeHash, signingCert, chain, realFactory);
 
-        // Usar PdfDocument en modo solo lectura para que SignDeferred no corrompa outStream al cerrar
         using var inStream = new MemoryStream(preparedPdfBytes);
         using var outStream = new MemoryStream();
         using (var pdfDoc = new PdfDocument(new PdfReader(inStream)))
@@ -298,16 +386,14 @@ public sealed class DeferredPadesService
         List<X509Certificate> chain,
         ISignatureFactory signatureFactory)
     {
-        // Atributo ESSCertIDv2 (OID 1.2.840.113549.1.9.16.2.47) conforme a PAdES-BASELINE-B (ETSI EN 319 142-1)
         byte[] certHash = SHA256.HashData(signingCert.GetEncoded());
-        var sha256AlgId = new AlgorithmIdentifier(NistObjectIdentifiers.IdSha256); // sin DerNull.Instance
+        var sha256AlgId = new AlgorithmIdentifier(NistObjectIdentifiers.IdSha256);
         var issuerSerial = new IssuerSerial(
             new GeneralNames(new GeneralName(signingCert.IssuerDN)),
             new DerInteger(signingCert.SerialNumber)
         );
         var signingCertV2 = new SigningCertificateV2(new[] { new EssCertIDv2(sha256AlgId, certHash, issuerSerial) });
 
-        // En PAdES-BASELINE-B NO se incluye Pkcs9AtSigningTime en SignedAttributes (la fecha va en /M del diccionario PDF)
         var signedAttrsMap = new Dictionary<DerObjectIdentifier, object>
         {
             {
@@ -324,7 +410,6 @@ public sealed class DeferredPadesService
             }
         };
 
-        // Usar FixedSignedAttributeTableGenerator para que BouncyCastle NO sobrescriba MessageDigest
         var attrGen = new FixedSignedAttributeTableGenerator(new CmsAttributeTable(signedAttrsMap));
         var signerInfoGen = new SignerInfoGeneratorBuilder()
             .WithSignedAttributeGenerator(attrGen)
@@ -334,7 +419,6 @@ public sealed class DeferredPadesService
         cmsGen.AddSignerInfoGenerator(signerInfoGen);
         cmsGen.AddCertificates(CollectionUtilities.CreateStore(chain));
 
-        // Sin contenido embebido (detached): nuestro MessageDigest ya corresponde al /ByteRange del PDF
         var emptyContent = new CmsProcessableByteArray(Array.Empty<byte>());
         CmsSignedData signedData = cmsGen.Generate(emptyContent, false);
         return signedData.GetEncoded();

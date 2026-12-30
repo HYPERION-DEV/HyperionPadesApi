@@ -48,3 +48,4 @@ C:\Proyectos\DniePrueba\HyperionPadesApi\bin\Debug\net8.0\certs\ecep_reniec_ca_c
 C:\Proyectos\DniePrueba\HyperionPadesApi\bin\Debug\net8.0\certs\ecep_reniec_ca_root5.cer
 C:\Proyectos\DniePrueba\HyperionPadesApi\bin\Debug\net8.0\certs\ecernep_peru_ca_root3.cer
 C:\Proyectos\DniePrueba\HyperionPadesApi\bin\Debug\net8.0\certs\ecernep_peru_ca_root5.cer
+C:\Proyectos\DniePrueba\HyperionPadesApi\obj\Debug\net8.0\HyperionPadesApi.sourcelink.json

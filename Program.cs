@@ -4,7 +4,6 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddSingleton<DeferredPadesService>();
 
-// Permite peticiones desde tu web en Render, dnie-web-test o localhost
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
@@ -19,12 +18,27 @@ var app = builder.Build();
 
 app.UseCors();
 
-// Endpoint rápido para verificar en el navegador que el servicio está vivo
 app.MapGet("/", () => Results.Ok(new { status = "ok", service = "HyperionPadesApi" }));
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
 app.MapPost("/internal/pades/prepare", (PrepareDto req, DeferredPadesService svc) =>
 {
+    var reason = string.IsNullOrWhiteSpace(req.Reason)
+        ? "Conformidad de Trabajador - Boleta de Pago"
+        : req.Reason;
+
+    bool isWorker = reason.Contains("Trabajador", StringComparison.OrdinalIgnoreCase);
+    bool isBoss   = reason.Contains("Jefe", StringComparison.OrdinalIgnoreCase);
+
+    // Coordenadas exactas de PAYSTUB_SIGNATURE_BOXES (src/lib/pdf-generator.ts)
+    //   - EMPLOYEE: x = 142, y = 132 (espejo en COPIA TRABAJADOR: 142 + 413 = 555)
+    //   - HR:       x = 22,  y = 54  (espejo: 435)
+    //   - BOSS:     x = 262, y = 54  (espejo: 675)
+    float targetX = isWorker ? 142f : isBoss ? 262f : (req.X ?? 22f);
+    float targetY = isWorker ? 132f : isBoss ? 54f  : (req.Y ?? 54f);
+    float targetWidth  = req.Width  ?? 145f;
+    float targetHeight = req.Height ?? 48f;
+
     var res = svc.PreparePdfForMobileSign(
         req.PdfBase64,
         req.SigningCertBase64,
@@ -32,8 +46,13 @@ app.MapPost("/internal/pades/prepare", (PrepareDto req, DeferredPadesService svc
         req.SignerName,
         req.SignerDni,
         req.Page ?? 1,
-        req.X ?? 28f,
-        req.Y ?? 52f
+        targetX,
+        targetY,
+        targetWidth,
+        targetHeight,
+        reason,
+        string.IsNullOrWhiteSpace(req.Location) ? "Perú" : req.Location,
+        req.StampImageBase64
     );
     return Results.Ok(res);
 });
@@ -51,7 +70,6 @@ app.MapPost("/internal/pades/assemble", (AssembleDto req, DeferredPadesService s
     return Results.Ok(new { signedPdfBase64 });
 });
 
-// En Render usa la variable PORT; en tu PC sigue usando 5055
 var port = Environment.GetEnvironmentVariable("PORT") ?? "5055";
 app.Run($"http://0.0.0.0:{port}");
 
@@ -63,7 +81,12 @@ public record PrepareDto(
     string SignerDni,
     int? Page,
     float? X,
-    float? Y
+    float? Y,
+    float? Width = null,
+    float? Height = null,
+    string? Reason = null,
+    string? Location = null,
+    string? StampImageBase64 = null
 );
 
 public record AssembleDto(
