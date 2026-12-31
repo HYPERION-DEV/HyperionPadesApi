@@ -4,8 +4,6 @@ using iText.IO.Font.Constants;
 using iText.IO.Image;
 using iText.Kernel.Font;
 using iText.Kernel.Pdf;
-using iText.Kernel.Pdf.Annot;
-using iText.Kernel.Pdf.Xobject;
 using iText.Layout;
 using iText.Layout.Borders;
 using iText.Layout.Element;
@@ -40,7 +38,6 @@ public sealed class PrepareSignatureResult
 public sealed class DeferredPadesService
 {
     private const int ReservedContainerSize = 16384;
-    private const float PaystubMirrorOffsetX = 413f;
 
     private sealed class EmptyExternalContainer : IExternalSignatureContainer
     {
@@ -212,7 +209,7 @@ public sealed class DeferredPadesService
     }
 
     /// <summary>
-    /// FASE 1: Prepara el PDF con logo, espejo incremental (si es boleta landscape) y hueco /Contents.
+    /// FASE 1: Prepara el PDF con logo y hueco /Contents para firma diferida.
     /// </summary>
     public PrepareSignatureResult PreparePdfForMobileSign(
         string pdfBase64,
@@ -225,7 +222,7 @@ public sealed class DeferredPadesService
         float y = 52f,
         float width = 145f,
         float height = 48f,
-        string reason = "Conformidad de Trabajador - Boleta de Pago",
+        string reason = "Conformidad de Documento",
         string location = "Perú",
         string? stampImageBase64 = null)
     {
@@ -255,8 +252,6 @@ public sealed class DeferredPadesService
 
             var pdfDoc = signer.GetDocument();
             int targetPage = Math.Max(1, Math.Min(page, pdfDoc.GetNumberOfPages()));
-            var pdfPage = pdfDoc.GetPage(targetPage);
-            var pageSize = pdfPage.GetPageSize();
 
             float finalWidth = width > 0 ? width : 145f;
             float finalHeight = height > 0 ? height : 48f;
@@ -264,25 +259,6 @@ public sealed class DeferredPadesService
 
             var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
             var stampImageData = LoadStampImage(stampImageBase64);
-
-            // Espejo visual incremental en COPIA TRABAJADOR (no toca /Contents -> no invalida firmas previas)
-            bool isPaystubLandscape = pageSize.GetWidth() > 750f;
-            if (isPaystubLandscape && x < 400f)
-            {
-                var mirrorRect = new PdfRect(x + PaystubMirrorOffsetX, y, finalWidth, finalHeight);
-                var mirrorXObject = new PdfFormXObject(new PdfRect(0, 0, finalWidth, finalHeight));
-                var mirrorContent = BuildVisualContent(signatureText, font, fontSize, stampImageData, finalWidth, finalHeight);
-
-                using (var xObjCanvas = new Canvas(mirrorXObject, pdfDoc))
-                {
-                    xObjCanvas.Add(mirrorContent);
-                }
-
-                var stampAnnot = new PdfStampAnnotation(mirrorRect);
-                stampAnnot.SetFlags(PdfAnnotation.PRINT | PdfAnnotation.LOCKED);
-                stampAnnot.SetNormalAppearance(mirrorXObject.GetPdfObject());
-                pdfPage.AddAnnotation(stampAnnot);
-            }
 
             signer.SetFieldName(fieldName);
             signer.SetReason(reason);
@@ -317,7 +293,7 @@ public sealed class DeferredPadesService
     }
 
     /// <summary>
-    /// FASE 2: Recibe los 256 bytes firmados por el chip DNIe (NFC/USB) y cierra el PDF PAdES-BASELINE-B.
+    /// FASE 2: Recibe los 256 bytes firmados por el chip DNIe (USB) y cierra el PDF PAdES-BASELINE-B.
     /// </summary>
     public string AssembleSignedPdf(
         string preparedPdfBase64,
