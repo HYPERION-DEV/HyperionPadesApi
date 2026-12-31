@@ -121,14 +121,28 @@ public sealed class DeferredPadesService
                     : stampImageBase64;
                 return ImageDataFactory.Create(Convert.FromBase64String(clean.Trim()));
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[PADES DEBUG] Error cargando stampImageBase64: {ex.Message}");
+            }
         }
 
         // Fallback: buscar Logo_Transparente.png en assets/ del servidor
         var defaultPath = Path.Combine(AppContext.BaseDirectory, "assets", "Logo_Transparente.png");
         if (File.Exists(defaultPath))
         {
-            try { return ImageDataFactory.Create(File.ReadAllBytes(defaultPath)); } catch { }
+            try
+            {
+                return ImageDataFactory.Create(File.ReadAllBytes(defaultPath));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[PADES DEBUG] Error leyendo logo por defecto en {defaultPath}: {ex.Message}");
+            }
+        }
+        else
+        {
+            Console.WriteLine($"[PADES DEBUG] Logo por defecto no encontrado en: {defaultPath}");
         }
 
         return null;
@@ -303,7 +317,7 @@ public sealed class DeferredPadesService
     }
 
     /// <summary>
-    /// FASE 2: Recibe los 256 bytes firmados por el chip DNIe (NFC) y cierra el PDF PAdES-BASELINE-B.
+    /// FASE 2: Recibe los 256 bytes firmados por el chip DNIe (NFC/USB) y cierra el PDF PAdES-BASELINE-B.
     /// </summary>
     public string AssembleSignedPdf(
         string preparedPdfBase64,

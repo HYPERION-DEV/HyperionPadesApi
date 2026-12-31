@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("HyperionPadesApi")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+e65af876b5092f60b0954217d246a98b45e83150")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+5f698f859b8c25c488080c7833a152d67e0a33a7")]
 [assembly: System.Reflection.AssemblyProductAttribute("HyperionPadesApi")]
 [assembly: System.Reflection.AssemblyTitleAttribute("HyperionPadesApi")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
